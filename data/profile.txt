@@ -1,0 +1,9 @@
+I am a developer with hands-on experience building AI-powered applications 
+and full-stack web projects. I have built multi-agent AI pipelines using 
+LangChain, with Streamlit front-ends, integrating LLM APIs from Mistral AI 
+and Google Gemini for tasks like research automation, summarization, and 
+structured data extraction. I have also built a full-stack MERN application 
+(MongoDB, Express, React, Node.js) with JWT authentication and PDF 
+parsing/generation. I am looking for junior to mid-level roles as an AI 
+engineer, full-stack developer, or software engineer where I can apply 
+Python, JavaScript, LLM integration, and web development skills.
