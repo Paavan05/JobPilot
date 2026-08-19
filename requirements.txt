@@ -2,3 +2,5 @@ requests
 python-dotenv
 bs4
 sentence-transformers
+langgraph
+langchain-mistralai
