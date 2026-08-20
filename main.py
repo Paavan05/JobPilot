@@ -6,13 +6,19 @@ import numpy as np
 from langgraph.graph import StateGraph, END
 from typing import TypedDict
 from langchain_mistralai import ChatMistralAI
+from datetime import date, datetime, timedelta
 
 load_dotenv()
 
 embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
 llm = ChatMistralAI(model="mistral-small-latest")
 
+PROFILE_PATH = "data/profile.txt"
 CACHE_PATH = "data/embedded_jobs.json"
+STORAGE_PATH = "data/job_storage.json"
+CACHE_META_PATH = "data/cache_meta.json"
+CACHE_MAX_AGE_HOURS = 6
+THRESHOLD = 0.40
 
 RENAISSANCE_PATTERN = re.compile(
     r"Please mention the word.*?read this and see (you're|they're) human\.",
@@ -47,11 +53,73 @@ def cosine_similarity(a: list, b: list) -> float:
     a, b = np.array(a), np.array(b)
     return np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))
 
+def upsert_job(storage: dict, entry: dict) -> dict:
+    job_id = entry["job"]["id"]
+
+    if job_id not in storage:
+        storage[job_id] = {
+            "job": entry["job"],
+            "score": entry["score"],
+            "draft": entry.get("draft"),
+            "first_seen": str(date.today()),
+            "applied": False,
+        }
+    else:
+        storage[job_id]["job"] = entry["job"]
+        storage[job_id]["score"] = entry["score"]
+        storage[job_id]["draft"] = entry.get("draft")
+
+    return storage
+
+def mark_applied(job_id: str, applied: bool = True):
+    with open(STORAGE_PATH) as f:
+        storage = json.load(f)
+
+    if job_id not in storage:
+        print("Job id is not found")
+        return
+
+    storage[job_id]["applied"] = applied
+
+    with open(STORAGE_PATH, "w") as f:
+        json.dump(storage, f, indent=2)
+
+
+def rerank_for_new_profile(profile_text: str):
+    with open(PROFILE_PATH, "w") as f:
+        f.write(profile_text)
+
+    profile_vector = embed(profile_text)
+
+    with open(CACHE_PATH) as f:
+        embedded_jobs = json.load(f)
+
+    state = {
+        "profile_text": profile_text,
+        "profile_vector": profile_vector,
+        "embedded_jobs": embedded_jobs,
+    }
+
+    state.update(rank_jobs_node(state))
+    state.update(draft_outreach_node(state))
+    state.update(persist_jobs_node(state))
+
+def is_cache_fresh() -> bool:
+    if not os.path.exists(CACHE_META_PATH):
+        return False
+
+    with open(CACHE_META_PATH) as f:
+        meta = json.load(f)
+
+    saved_at = datetime.fromisoformat(meta["saved_at"])
+    age = datetime.now() - saved_at
+
+    return age < timedelta(hours=CACHE_MAX_AGE_HOURS)
 
 # ---- Nodes ----
 
 def load_profile_node(state: JobPilotState) -> dict:
-    with open("data/profile.txt") as f:
+    with open(PROFILE_PATH) as f:
         text = f.read()
     return {"profile_text": text, "profile_vector": embed(text)}
 
@@ -73,6 +141,9 @@ def embed_jobs_node(state: JobPilotState) -> dict:
 
     with open(CACHE_PATH, "w") as f:
         json.dump(embedded_jobs, f)
+
+    with open(CACHE_META_PATH, "w") as f:
+        json.dump({"saved_at": datetime.now().isoformat()}, f)
 
     return {"embedded_jobs": embedded_jobs}
 
@@ -98,7 +169,6 @@ def print_results_node(state: JobPilotState) -> dict:
     return {}
 
 def draft_outreach_node(state: JobPilotState) -> dict:
-    THRESHOLD = 0.40
     top_jobs = [entry for entry in state["ranked_jobs"] if entry["score"] > THRESHOLD]
 
     for i, entry in enumerate(top_jobs):
@@ -125,10 +195,29 @@ def draft_outreach_node(state: JobPilotState) -> dict:
 
     return {"ranked_jobs": state["ranked_jobs"]}
 
+def persist_jobs_node(state: JobPilotState) -> dict:
+    if os.path.exists(STORAGE_PATH):
+        with open(STORAGE_PATH) as f:
+            storage = json.load(f)
+    else:
+        storage = {}
+
+    for entry in state["ranked_jobs"]:
+        if entry["score"] > THRESHOLD:
+            storage = upsert_job(storage, entry)
+
+    with open(STORAGE_PATH, "w") as f:
+        json.dump(storage, f, indent=2)
+
+    return {}
+
+
 # ---- Conditional edge ----
 
 def check_cache(state: JobPilotState) -> str:
-    return "cached" if os.path.exists(CACHE_PATH) else "not_cached"
+    if os.path.exists(CACHE_PATH) and is_cache_fresh():
+        return "cached"
+    return "not_cached"
 
 
 # ---- Graph ----
@@ -141,6 +230,7 @@ graph.add_node("embed_jobs", embed_jobs_node)
 graph.add_node("load_cache", load_cache_node)
 graph.add_node("rank_jobs", rank_jobs_node)
 graph.add_node("draft_outreach", draft_outreach_node)
+graph.add_node("persist_jobs", persist_jobs_node)
 graph.add_node("print_results", print_results_node)
 
 graph.set_entry_point("load_profile")
@@ -153,7 +243,8 @@ graph.add_edge("fetch_jobs", "embed_jobs")
 graph.add_edge("embed_jobs", "rank_jobs")
 graph.add_edge("load_cache", "rank_jobs")
 graph.add_edge("rank_jobs", "draft_outreach")
-graph.add_edge("draft_outreach", "print_results")
+graph.add_edge("draft_outreach", "persist_jobs")
+graph.add_edge("persist_jobs", "print_results")
 graph.add_edge("print_results", END)
 
 app = graph.compile()

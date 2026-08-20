@@ -4,3 +4,5 @@ bs4
 sentence-transformers
 langgraph
 langchain-mistralai
+streamlit
+apscheduler
